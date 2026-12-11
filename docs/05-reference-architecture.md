@@ -60,7 +60,9 @@ Facts that shape everything above it:
 The agent host is the **control plane**: it holds the plan, the skills, the memory and the
 credentials, and it deliberately has no container runtime. This node is the **execution
 plane** — a slave server in the useful sense: it holds no opinions about who calls it, it
-is cheap to rebuild, and it exists to run what the agent stages.
+is cheap to rebuild, and it exists to run what the agent stages. The pair is the design; a
+control plane with no execution plane can plan and verify, but every artifact it makes dies
+with the shell that made it.
 
 Two workloads justify it, in this order:
 

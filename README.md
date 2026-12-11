@@ -68,8 +68,8 @@ Six things, in order of how much they matter:
       persistent home directory
 - [ ] **a forge account for the agent** (Gitea or GitHub) and an API token for it
 - [ ] *optional:* **Kyllene** (https://kyllene.app/) on your phone, pointed at your dashboard
-- [ ] *optional:* **a Talos Linux server** (single-node K8s), for staging deployments and
-      dev workspaces
+- [ ] **a Talos Linux server** (single-node K8s) — this is the execution plane the kit is built
+      around; without it you have the skills, not the setup
 
 ### 1. Where Hermes runs: its own server, reached with Kyllene
 
@@ -116,15 +116,22 @@ Why this is a prerequisite rather than a detail: every publish round ends in `gi
 and the review step of the delegation loop reads the repo, not the chat. Without a forge
 the agent can still work — but nothing it makes survives the session.
 
-### 3. A Talos Linux server to run things on (optional, but assumed)
+### 3. A Talos Linux server to run things on (required)
+
+This is not a nice-to-have. The kit's whole claim is the loop — stage an app so the operator
+can open it, and put delegated work in a workspace that has a real toolchain and a disk —
+and **both halves of that loop happen on the node**. Take it away and what is left is a skill
+library and a config posture: useful, but not this setup, and nothing the agent builds outlives
+the shell it was built in.
 
 The execution plane is **one Talos Linux machine** — a small bare-metal box or VM (4 vCPU /
 16 GB class) booted from a Talos image, given a machine config, and running as a single-node
 Kubernetes cluster. The recipes and the `talos-cluster-ops` skill are written against exactly
 that: `talosctl` for anything node-level, the control-plane taint on every workload, no
-StorageClass, and a local registry on a NodePort. Without it the skills still install and the
-agent still runs — you just lose the execution plane, and anything built dies with the agent's
-container.
+StorageClass, and a local registry on a NodePort.
+
+If you are only after the delegation/reporting protocol, the skills do install without it —
+that is the one legitimate reason to skip this section, and it should be a deliberate choice.
 
 What to have ready before you start:
 
@@ -240,6 +247,8 @@ identifiers back or keep using the placeholders; nothing depends on a specific o
   host, a bash-capable terminal tool, and a git forge.
 - `install.sh` merges config with PyYAML; if your Python lacks it, it stops and
   tells you to merge `config/config.patch.yaml` by hand.
-- Nothing here is required for Hermes to work. Take the parts that fit.
+- Nothing here is required for Hermes to work. Take the parts that fit — but note what
+  degrades: without a Talos node the staging + workspace loop is gone and the kit is a skill
+  pack; without a forge nothing the agent makes survives the session.
 
 MIT.
