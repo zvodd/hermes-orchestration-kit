@@ -1,0 +1,35 @@
+# ---------------------------------------------------------------------------
+# Hermes starter configuration — the parts that make an agent orchestration
+# setup feel like a tool instead of a toy.
+#
+# install.sh merges this into $HERMES_HOME/config.yaml (backing the file up
+# first). Nothing here is required: each block is a deliberate posture, and the
+# comments say what it buys you.
+# ---------------------------------------------------------------------------
+
+skills:
+  # Nudge to write a new skill after N tool-heavy turns. Skills are how a
+  # workflow survives the session that discovered it; without a nudge they are
+  # never written.
+  creation_nudge_interval: 15
+
+  # THE IMPORTANT ONE. Hermes ships a large bundled skill library. Every
+  # enabled skill is a candidate the model must consider, and the prompt grows
+  # with each one. Disabling is not deletion — the files stay on disk and can be
+  # re-enabled by name. The list below is the curated cut shipped in
+  # config/disabled-skills.txt: chat/docs/media/mlops/apple/productivity noise
+  # that a coding-and-research agent never needs.
+  #
+  # disabled:  <- merged from config/disabled-skills.txt by install.sh
+
+approvals:
+  # smart = an auxiliary model auto-approves low-risk commands and escalates
+  # genuinely dangerous ones. On a chat platform the operator still gets an
+  # inline Allow Once / Session / Always / Deny card.
+  mode: smart
+  # Fail-closed timeout. 60s proved too tight on messaging platforms — the human
+  # is not at the keyboard when the card arrives.
+  timeout: 300
+  # Unattended runs must not be able to widen their own permissions.
+  cron_mode: deny
+  single_query_mode: deny

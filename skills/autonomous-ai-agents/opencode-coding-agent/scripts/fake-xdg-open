@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Fake xdg-open for headless hosts.
+#
+# `opencode console login` is a device-code flow: it prints a URL + user code and polls
+# until someone authorizes on another machine. It only breaks on a headless box because it
+# tries to launch a browser and dies with:
+#     Executable not found in $PATH: "xdg-open"
+#
+# Put this on PATH as `xdg-open` and the login proceeds; the URL it would have opened is
+# recorded here instead, so you can hand it to the user. Nothing is opened.
+#
+#   mkdir -p /tmp/fakebin && cp fake-xdg-open /tmp/fakebin/xdg-open
+#   chmod +x /tmp/fakebin/xdg-open
+#   export PATH=/tmp/fakebin:$PATH:$HOME/.opencode/bin
+#   opencode console login > /tmp/login.log 2>&1 &   # blocks while polling
+#   sleep 12 && cat /tmp/xdg-open-urls.txt           # the URL to send the user
+
+LOG_DIR="${XDG_OPEN_LOG_DIR:-/tmp}"
+{
+  echo "=== xdg-open called at $(date -Is) ==="
+  echo "argv: $*"
+  for a in "$@"; do
+    case "$a" in
+      http://*|https://*) echo "URL: $a" ;;
+    esac
+  done
+} >> "${LOG_DIR}/xdg-open-calls.log"
+echo "$*" >> "${LOG_DIR}/xdg-open-urls.txt"
+exit 0

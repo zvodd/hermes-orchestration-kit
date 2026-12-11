@@ -1,0 +1,6 @@
+# build artifacts / local scratch
+build/
+*.bak
+*.log
+__pycache__/
+.DS_Store

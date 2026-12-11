@@ -1,0 +1,90 @@
+# workspace-cua — our workspace recipe on the Cua Linux Spaces base.
+# Base is pinned by digest (2026-10-26): Ubuntu 24.04, XFCE on Xvfb :1, Chromium,
+# cua-spacesd 0.8.0 + cua-driver 0.38.0, supervisord PID 1, user cua (uid 1000).
+#
+# 0.2 (2026-12-01): Google Chrome removed — the base's own Chromium is the only
+#   browser (it launches in-pod without --no-sandbox, measured). Daemon-less
+#   single-user nix is baked in so every pod has it. vim + mousepad added.
+# 0.3 (2026-12-01): CJK/emoji fonts (fonts-noto-cjk + fonts-noto-color-emoji) so
+#   Japanese/kanji and emoji render in the browser instead of tofu boxes.
+FROM ghcr.io/trycua/linux:24.04-slim@sha256:3bb6e503da0a90dd38cd88d664308f45f7af4661fe89f81e758c3927b6efb156
+
+USER root
+ENV DEBIAN_FRONTEND=noninteractive
+
+# --- one apt layer, one fetch layer -----------------------------------------
+# Tooling from recipes/mixins/git.yaml + the X/GL/GTK libraries Godot needs
+# (the slim base ships Chromium, not these extras). vim + mousepad = the basic
+# terminal/GUI editors; xz-utils is what the nix installer needs to unpack.
+# Godot 4.7.2 is the same official binary as the xpra recipe; the extracted
+# binary is checked against its sha256 before it is linked into PATH.
+ARG GODOT_URL=https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_linux.x86_64.zip
+ARG GODOT_BIN_SHA256=8d106cbe6144c2dc7e881d61d2429c1a8a76e6b22ef48bd5e48dcf934953f71e
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      git ca-certificates curl jq ripgrep unzip \
+      vim mousepad xz-utils \
+      fonts-noto-cjk fonts-noto-color-emoji \
+      fonts-liberation libasound2t64 libatk-bridge2.0-0 libatspi2.0-0 \
+      libcairo2 libcups2 libdbus-1-3 libdrm2 libgbm1 libglib2.0-0 \
+      libnspr4 libnss3 libpango-1.0-0 libvulkan1 \
+      libx11-6 libxcomposite1 libxdamage1 libxext6 libxfixes3 \
+      libxkbcommon0 libxrandr2 libxcursor1 libxinerama1 libxi6 \
+      libgl1 libfontconfig1 xdg-utils x11-xserver-utils \
+ && curl -fsSLo /tmp/godot.zip "$GODOT_URL" \
+ && mkdir -p /opt/godot \
+ && unzip -q /tmp/godot.zip -d /opt/godot \
+ && chmod +x /opt/godot/Godot_v4.7.2-stable_linux.x86_64 \
+ && echo "$GODOT_BIN_SHA256  /opt/godot/Godot_v4.7.2-stable_linux.x86_64" | sha256sum -c - \
+ && ln -sf /opt/godot/Godot_v4.7.2-stable_linux.x86_64 /usr/local/bin/godot \
+ && rm -f /tmp/godot.zip \
+ && rm -rf /var/lib/apt/lists/*
+
+# --- default browser: the base image's Chromium (the only browser now) -------
+# The base's chromium (xtradeb) runs in-pod without --no-sandbox (measured
+# 2026-12-01: no chrome-sandbox helper shipped; headless and GUI on :1 both
+# launch), so no wrapper is needed — just wire the XDG helpers to it.
+RUN mkdir -p /etc/xdg/xfce4 \
+ && printf 'WebBrowser=chromium\nTerminalEmulator=xfce4-terminal\n' > /etc/xdg/xfce4/helpers.rc \
+ && printf '[Default Applications]\nx-scheme-handler/http=chromium.desktop\nx-scheme-handler/https=chromium.desktop\ntext/html=chromium.desktop\n' \
+      > /etc/xdg/mimeapps.list
+ENV BROWSER=/usr/bin/chromium
+
+# --- nix (daemon-less single-user), baked so every fresh pod has it ----------
+# Single-user install as the desktop user; the installer auto-disables its own
+# sandbox when namespaces are absent (that is the fix the 2026-10-20 attempts
+# were missing). /nix must be owned by the installing user. The build fails if
+# nix is not usable at the end.
+RUN bash -c 'set -e; \
+  mkdir -p /nix && chown cua:cua /nix; \
+  su cua -c "cd /home/cua && sh <(curl -fsSL https://nixos.org/nix/install) --no-daemon --yes"; \
+  su cua -c "export PATH=\$HOME/.nix-profile/bin:\$PATH && nix --version"'
+
+# Nix config for the desktop user (experimental features + no sandbox). NOTE:
+# ~/.config is a hostPath volume in every pod, so the baked copy is shadowed;
+# the boot-time entrypoint (cua-entrypoint.sh) re-seeds this into the volume.
+RUN install -d -o cua -g cua /home/cua/.config/nix \
+ && printf 'experimental-features = nix-command flakes\nsandbox = false\n' > /home/cua/.config/nix/nix.conf \
+ && chown cua:cua /home/cua/.config/nix/nix.conf
+
+# Boot-time hook: persisted-state ownership, git credentials/ws-clone, Chromium
+# helper files and stale singleton locks. Sourced by the base entrypoint.
+COPY cua-entrypoint.sh /opt/cua/entrypoint.d/50-workspace.sh
+RUN chmod 755 /opt/cua/entrypoint.d/50-workspace.sh
+
+# --- XFCE desktop preset ----------------------------------------------------
+# Ship the preset script and autostart it so every fresh pod gets the workspace
+# look (bottom #095BC9 panel, black desktop, applications menu, no icons, no
+# compositor) automatically. Autostart (not an entrypoint hook) so it runs
+# inside the cua session with DISPLAY + the session bus set, which the live
+# xfconf apply needs. Idempotent + backs up ~/.config first.
+COPY preset-xfce-minimal.sh /home/cua/.local/bin/preset-xfce-minimal
+RUN chmod 755 /home/cua/.local/bin/preset-xfce-minimal \
+ && chown cua:cua /home/cua/.local/bin/preset-xfce-minimal
+RUN install -d -o cua -g cua /home/cua/.config/autostart \
+ && printf '[Desktop Entry]\nType=Application\nName=Workspace XFCE preset\nHidden=false\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\nExec=/home/cua/.local/bin/preset-xfce-minimal --no-restart\n' \
+      > /home/cua/.config/autostart/preset-xfce-minimal.desktop \
+ && chown cua:cua /home/cua/.config/autostart/preset-xfce-minimal.desktop
+
+# The base image's ENTRYPOINT is /opt/cua/desktop/entrypoint.sh (supervisord
+# PID 1); it is inherited, as is the cua user and :1 desktop.

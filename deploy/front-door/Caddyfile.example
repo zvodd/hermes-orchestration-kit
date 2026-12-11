@@ -1,0 +1,72 @@
+# Caddyfile.example — the reverse-proxy half of the front door.
+#
+# ONE site block for the whole wildcard. Do not add a block per service: the
+# dispatcher (deploy/front-door/) resolves <label>.example.com to a Service of
+# that name, so a new Deployment + Service is reachable with no edit here.
+#
+# Requires a wildcard certificate, which means a DNS challenge — Caddy cannot get
+# *.example.com over HTTP-01. Swap the DNS plugin for your provider:
+#
+#   xcaddy build --with github.com/caddy-dns/<your-provider>
+#
+# Replace <NODE_IP> below with the node's LAN address (the dispatcher NodePort is 30810).
+
+{
+	email admin@example.com
+	# admin off            # uncomment when this box is not internet-facing
+}
+
+*.example.com {
+	tls {
+		dns <your-provider> {env.DNS_API_TOKEN}
+	}
+
+	# The dispatcher listens on a NodePort and speaks plain HTTP: it takes the first
+	# label of the Host header and proxies to that Service in-cluster. TLS terminates
+	# HERE. A backend that only speaks TLS will 502 behind it — serve the backend over
+	# HTTP and let this hop carry the certificate.
+	reverse_proxy <NODE_IP>:30810 {
+		# WebSockets and SSE (log/exec streams, noVNC, web terminals) must not be
+		# buffered or cut short. Caddy streams by default; this raises the ceiling for
+		# very quiet long-lived sockets and disables response buffering.
+		flush_interval -1
+		header_up X-Forwarded-Proto https
+		transport http {
+			read_timeout 1h
+			write_timeout 1h
+		}
+	}
+
+	encode zstd gzip
+}
+
+# A name that must NOT go through the dispatcher (its own cert, its own upstream,
+# or a service on another host) simply gets its own block: Caddy always prefers the
+# most specific host match, so this wins over the wildcard above.
+# wiki.example.com {
+#	reverse_proxy 10.0.0.5:8080
+# }
+
+# The nginx equivalent, if Caddy is not what you have:
+#
+#   server {
+#     listen 443 ssl;
+#     server_name *.example.com;
+#     ssl_certificate     /etc/ssl/wildcard.crt;
+#     ssl_certificate_key /etc/ssl/wildcard.key;
+#     location / {
+#       proxy_pass http://<NODE_IP>:30810;
+#       proxy_http_version 1.1;
+#       proxy_set_header Host $host;                 # the dispatcher reads THIS
+#       proxy_set_header Upgrade $http_upgrade;
+#       proxy_set_header Connection $connection_upgrade;
+#       proxy_buffering off;                        # SSE / log streams
+#       proxy_read_timeout 3600s;
+#     }
+#   }
+
+# NOTE: the dispatcher is allow-all for Services minus a denylist (and the
+# `talos.<zone>/expose` annotation). The *name* is therefore the whole exposure
+# surface: anything with a Service can be reached at <name>.example.com. Gate any
+# passwordless admin UI (an auth sidecar — see deploy/headlamp/) rather than relying
+# on nobody guessing the hostname.

@@ -1,0 +1,111 @@
+# deskview deployment — static site served from a ConfigMap.
+#
+#   deploy/deskview/up.sh   build + apply (ConfigMap, Deployment, Service)
+#   kubectl -n desktop-pod delete deploy/deskview cm/deskview-www svc/deskview
+#
+# The front-door front door resolves <service>.example.com by Service NAME from
+# the API every 10 s, against the port named "http": standing this up answers
+# https://deskview.example.com with no edge config change.
+#
+# layout: one ConfigMap whose data keys are path names with "/" flattened to
+# "__" (ConfigMap keys cannot contain slashes); the Deployment's boot step
+# walks the mounted volume (kubelet atomic-writer layout: ..data symlinks)
+# and un-flattens each key into a tree under /srv/www.
+# NOTE: the deskview-www ConfigMap is generated from this directory by up.sh
+#      (data keys are relative paths such as "js/app.js").
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: deskview
+  namespace: desktop-pod
+  labels:
+    app: deskview
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: deskview }
+  template:
+    metadata:
+      labels: { app: deskview }
+    spec:
+      securityContext:
+        runAsUser: 65534                                          # nobody; only reads
+        runAsNonRoot: true
+        runAsGroup: 65534
+        seccompProfile: { type: RuntimeDefault }
+        fsGroup: 65534
+      tolerations:
+        - { effect: NoSchedule, key: node-role.kubernetes.io/control-plane, operator: Exists }
+      containers:
+        - name: serve
+          image: python:3.13-slim
+          imagePullPolicy: IfNotPresent
+          command:
+            - python3
+            - -c
+            # materialize the flat ConfigMap keys into a real tree, then serve
+            - |
+              import os, shutil
+              os.chdir("/srv/www")                            # emptyDir, writable
+              for root, _dirs, files in os.walk("/www-flat", followlinks=True):
+                  for name in files:
+                      rel = name.replace("__", "/")           # key layout: js__app.js -> js/app.js
+                      os.makedirs(os.path.dirname(rel) or ".", exist_ok=True)
+                      shutil.copyfile(os.path.join(root, name), rel)
+              # ThreadingHTTPServer, not HTTPServer: a single-threaded server
+              # blocks on the first keep-alive client and the kubelet probes then
+              # time out (seen as 0/1 Running with a 200 in the log).
+              mod = __import__("http.server", fromlist=["x"])
+              class Handler(mod.SimpleHTTPRequestHandler):
+                  # No caching: a stale app.js is indistinguishable from "the
+                  # feature does not work" — a phone kept an old module for a day.
+                  def end_headers(self):
+                      self.send_header("Cache-Control", "no-store, must-revalidate")
+                      self.send_header("Pragma", "no-cache")
+                      self.send_header("Expires", "0")
+                      super().end_headers()
+              mod.ThreadingHTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
+          ports:
+            - { name: http, containerPort: 8080, protocol: TCP }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+            readOnlyRootFilesystem: true
+          readinessProbe:
+            httpGet: { path: /index.html, port: http }
+            initialDelaySeconds: 2
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /index.html, port: http }
+            initialDelaySeconds: 10
+            periodSeconds: 30
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { cpu: 200m, memory: 96Mi }
+          volumeMounts:
+            - { name: www, mountPath: /www-flat, readOnly: true }
+            - { name: wwwsrv, mountPath: /srv/www }                         # writable emptyDir
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: www
+          configMap: { name: deskview-www }
+        - name: wwwsrv
+          emptyDir: { sizeLimit: 8Mi }
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: deskview
+  namespace: desktop-pod
+  labels:
+    app: deskview
+  annotations:
+    example.com/role: mobileviewer
+spec:
+  type: NodePort
+  selector: { app: deskview }
+  ports:
+    - { name: http, port: 8080, targetPort: 8080, nodePort: 31074, protocol: TCP }
